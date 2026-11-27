@@ -85,18 +85,30 @@ def get_metrics():
     }
 
 
+
 @app.get("/products/{product_id}")
 def get_product(product_id: int):
     global total_requests, cache_hits, cache_misses
+
     start_time = time.perf_counter()
     total_requests += 1
 
     cache_key = f"product:{product_id}"
+    frequency_key = f"frequency:{product_id}"
+
+    # Track how frequently this product is requested
+    request_count = cache.incr(frequency_key)
+
+    if request_count == 1:
+        cache.expire(frequency_key, 300)
+
+    # Check Redis cache
     cached_data = cache.get(cache_key)
 
     if cached_data:
         cache_hits += 1
         elapsed = (time.perf_counter() - start_time) * 1000
+
         return {
             "source": "cache",
             "response_time_ms": round(elapsed, 2),
@@ -105,18 +117,19 @@ def get_product(product_id: int):
 
     cache_misses += 1
 
+    # Fetch product from PostgreSQL
     conn = get_db_connection()
     try:
-       cur = conn.cursor()
-       cur.execute(
+        cur = conn.cursor()
+        cur.execute(
             "SELECT id, name, price FROM products WHERE id = %s",
             (product_id,)
-       )
-       row = cur.fetchone()
-       cur.close()
+        )
+        row = cur.fetchone()
+        cur.close()
     finally:
-       conn.close()
-  
+        conn.close()
+
     if row is None:
         return {"error": "Product not found"}
 
@@ -126,12 +139,16 @@ def get_product(product_id: int):
         "price": float(row[2])
     }
 
-    cache.set(cache_key, json.dumps(product), ex=60)
+    # Cache only frequently requested products
+    if request_count >= 3:
+        cache.set(cache_key, json.dumps(product), ex=60)
 
     elapsed = (time.perf_counter() - start_time) * 1000
+
     return {
         "source": "database",
         "response_time_ms": round(elapsed, 2),
         "product": product
     }
+
 
